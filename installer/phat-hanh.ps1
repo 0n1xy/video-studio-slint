@@ -3,41 +3,50 @@
 param(
     [string]$Notes = "",
     # khoá BÍ MẬT để ký. Mất file này thì các máy đã cài không nhận bản mới nữa; lộ thì người khác ký giả được.
-    [string]$KeyFile = "$env:USERPROFILE\.video-studio-slint-khoa-ky.xml"
+    [string]$KeyFile = "$env:USERPROFILE\.video-studio-slint-khoa-ky.xml",
+    # build chéo (Jenkins trên Linux: x86_64-pc-windows-gnu). Để trống = build trên Windows như thường.
+    [string]$Target = ""
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 
-$url = "$(Get-Content "$root\assets\update_url.txt" -Raw -Encoding utf8)".Trim()
-if (-not $url.StartsWith('https://')) { throw "Chưa ghi địa chỉ https:// vào assets\update_url.txt" }
-if ((Get-Content "$root\Cargo.toml" -Raw) -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw "Không đọc được version trong Cargo.toml" }
+# đường dẫn dùng "/" để chạy được cả Windows lẫn Linux
+$url = "$(Get-Content "$root/assets/update_url.txt" -Raw -Encoding utf8)".Trim()
+if (-not $url.StartsWith('https://')) { throw "Chưa ghi địa chỉ https:// vào assets/update_url.txt" }
+if ((Get-Content "$root/Cargo.toml" -Raw) -notmatch '(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"') { throw "Không đọc được version trong Cargo.toml" }
 $version = $Matches[1]
 
 $rsa = [System.Security.Cryptography.RSACryptoServiceProvider]::new(3072)
+$embedded = "$(Get-Content "$root/assets/update_pubkey.xml" -Raw)".Trim()
 if (Test-Path $KeyFile) {
     $rsa.FromXmlString((Get-Content $KeyFile -Raw))
+    if ($embedded.Contains('<Modulus>') -and $embedded -ne $rsa.ToXmlString($false)) {
+        throw "Khoá ký $KeyFile không khớp assets/update_pubkey.xml: máy đã cài sẽ từ chối bản này."
+    }
 } else {
     # đã từng gắn khoá công khai vào app mà giờ mất khoá bí mật: dừng lại, đừng lặng lẽ tạo khoá khác
-    if ("$(Get-Content "$root\assets\update_pubkey.xml" -Raw)".Contains('<Modulus>')) {
+    if ($embedded.Contains('<Modulus>')) {
         throw "Không thấy khoá ký $KeyFile. Chép lại từ bản sao lưu; tạo khoá mới thì máy đã cài sẽ không cập nhật được."
     }
     [System.IO.File]::WriteAllText($KeyFile, $rsa.ToXmlString($true))
     Write-Host "Đã tạo khoá ký mới: $KeyFile  <- SAO LƯU file này, đừng gửi cho ai." -ForegroundColor Yellow
 }
-[System.IO.File]::WriteAllText("$root\assets\update_pubkey.xml", $rsa.ToXmlString($false))
+[System.IO.File]::WriteAllText("$root/assets/update_pubkey.xml", $rsa.ToXmlString($false))
 
+if ($Target) { $cargo = 'build', '--release', '--locked', '--target', $Target; $bin = "$root/target/$Target/release" }
+else { $cargo = 'build', '--release', '--offline'; $bin = "$root/target/release" }
 Push-Location $root
-try { cargo build --release --offline; if ($LASTEXITCODE -ne 0) { throw "Build lỗi (app đang mở?)" } }
+try { cargo @cargo; if ($LASTEXITCODE -ne 0) { throw "Build lỗi (app đang mở?)" } }
 finally { Pop-Location }
 
-$out = "$root\ban-cap-nhat"
+$out = "$root/ban-cap-nhat"
 New-Item -ItemType Directory -Force $out | Out-Null
-$exe = "$out\video-studio-slint-$version.exe"
-Copy-Item "$root\target\release\video-studio-slint.exe" $exe -Force
+$exe = "$out/video-studio-slint-$version.exe"
+Copy-Item "$bin/video-studio-slint.exe" $exe -Force
 $signature = [Convert]::ToBase64String($rsa.SignData([System.IO.File]::ReadAllBytes($exe), 'SHA256'))
 $json = @{ version = $version; signature = $signature; notes = $Notes } | ConvertTo-Json
-[System.IO.File]::WriteAllText("$out\latest.json", $json)
+[System.IO.File]::WriteAllText("$out/latest.json", $json)
 
 Write-Host "Xong bản $version. Upload 2 file này lên $url (file exe trước, latest.json sau):" -ForegroundColor Green
 Write-Host "  $exe"
-Write-Host "  $out\latest.json"
+Write-Host "  $out/latest.json"
