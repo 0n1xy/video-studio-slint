@@ -1,0 +1,412 @@
+// Cột phải: đánh dấu chỗ chưa ổn, khung chat với Claude Code, giọng đọc và tỉ lệ khung hình.
+import { ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
+import { Theme, Icon, IconButton, Pill, Panel } from "common.slint";
+import { ScriptsPane, Scripts } from "scripts.slint";
+import { WritePane } from "studio.slint";
+
+export struct MarkRow {
+    id: string,
+    time: string,
+    status: string,
+    status-label: string,
+    note: string,
+    scene: string,
+    frame: image,
+    has-frame: bool,
+}
+export struct Tick { t: float, done: bool }
+export struct ChatItem { kind: string, text: string, meta: string } // user | bot | tool | err
+export struct VoiceRow { name: string, label: string, hint: string, selected: bool }
+export struct SoundRow { kind: string, label: string, name: string, time: string, removed: bool, at: float, dur: float, row: int, wave: image }
+
+export global Side {
+    in-out property <string> tab: "write";
+    in property <[MarkRow]> marks;
+    in property <string> marks-empty;
+    in property <int> open-count;
+    in property <[Tick]> ticks;
+    in property <[ChatItem]> chat;
+    in property <bool> busy;
+    in-out property <string> prompt;
+    in property <string> voice-label;
+    in property <[VoiceRow]> voices;
+    in-out property <bool> voices-open;
+    in property <string> voice-loading;
+    in property <string> ratio: "";
+
+    in property <[SoundRow]> sounds;
+    in property <string> sounds-empty;
+    in property <int> sounds-removed;
+    in property <bool> sounds-can-ask;
+    in property <[string]> sound-tracks;
+    in-out property <int> sound-selected: -1;
+    callback sound-toggle(int);
+    callback sound-play(int);
+    callback sound-seek(int);
+    callback sounds-export();
+    callback sounds-ask();
+
+    callback add-mark();
+    callback mark-seek(string);
+    callback mark-note(string, string);
+    callback mark-done(string);
+    callback mark-delete(string);
+    callback send-marks();
+    callback send();
+    callback stop();
+    callback new-chat();
+    callback pick-voice(string);
+    callback play-voice(string);
+    callback pick-ratio(string);
+    callback ask-scenes();
+}
+
+component Bubble inherits Rectangle {
+    in property <ChatItem> item;
+    background: item.kind == "user" ? #7c5cff33 : item.kind == "bot" ? Theme.panel2 : item.kind == "err" ? #f8717122 : transparent;
+    border-radius: 10px;
+    VerticalLayout {
+        padding: root.item.kind == "tool" ? 1px : 9px;
+        spacing: 4px;
+        // ô chỉ đọc để còn bôi đen và chép (Ctrl+C)
+        if root.item.kind != "tool": TextInput {
+            text: root.item.text;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            color: root.item.kind == "err" ? Theme.bad : Theme.text;
+            selection-background-color: Theme.accent;
+        }
+        if root.item.kind == "tool": Text { text: "• " + root.item.text; color: Theme.faint; font-size: 11px; overflow: elide; }
+        if root.item.meta != "": Text { text: root.item.meta; color: Theme.muted; font-size: 11px; wrap: word-wrap; }
+    }
+}
+
+// Các luồng âm thanh dưới video, kiểu Premiere: tiếng chồng nhau nằm ở hai hàng khác nhau.
+export component SoundTimeline inherits VerticalLayout {
+    in property <float> position;
+    in property <float> duration: 1;
+    callback done();
+    property <bool> picked: Side.sound-selected >= 0 && Side.sound-selected < Side.sounds.length;
+    spacing: 4px;
+
+    HorizontalLayout {
+        height: 26px;
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            font-size: 12px;
+            color: root.picked ? Theme.text : Theme.faint;
+            text: root.picked ? Side.sounds[Side.sound-selected].label + " · " + Side.sounds[Side.sound-selected].time + " · " + Side.sounds[Side.sound-selected].name : "Bấm một khối để chọn, phím Delete để bỏ";
+        }
+        if root.picked: Pill { text: "Nghe riêng"; height: 26px; clicked => { Side.sound-play(Side.sound-selected); root.done(); } }
+        if root.picked: Pill { text: Side.sounds[Side.sound-selected].removed ? "Lấy lại" : "Bỏ"; height: 26px; danger: !Side.sounds[Side.sound-selected].removed; clicked => { Side.sound-toggle(Side.sound-selected); root.done(); } }
+        if Side.sounds-removed > 0: Pill { text: "Xuất bản mới (bỏ " + Side.sounds-removed + ")"; primary: true; height: 26px; enabled: !Side.busy; clicked => { Side.sounds-export(); root.done(); } }
+    }
+
+    ScrollView {
+        height: min(180px, Side.sound-tracks.length * 28px + 2px);
+        content-width: self.visible-width;
+        content-height: Side.sound-tracks.length * 28px;
+        Rectangle {
+            height: Side.sound-tracks.length * 28px;
+            for t[r] in Side.sound-tracks: Rectangle {
+                y: r * 28px;
+                width: parent.width;
+                height: 26px;
+                background: Theme.panel2;
+                Text { x: 6px; width: 66px; height: 100%; text: t; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+            }
+            Rectangle {
+                x: 76px;
+                width: parent.width - 76px;
+                clip: true;
+                for s[i] in Side.sounds: Rectangle {
+                    x: parent.width * min(1, s.at / root.duration);
+                    y: s.row * 28px;
+                    width: max(6px, parent.width * (s.dur / root.duration) - 1px);
+                    height: 26px;
+                    border-radius: 4px;
+                    clip: true;
+                    opacity: s.removed ? 0.25 : 1;
+                    background: s.kind == "voice" ? #5b46c9 : s.kind == "music" ? #1f7a55 : s.kind == "fx" ? #a86a14 : #4b5563;
+                    border-width: Side.sound-selected == i ? 2px : 0px;
+                    border-color: white;
+                    Image { source: s.wave; width: 100%; height: 100%; image-fit: fill; }
+                    Text { x: 4px; width: parent.width - 6px; height: 100%; text: s.name; color: white; font-size: 10px; vertical-alignment: center; overflow: elide; }
+                    TouchArea { clicked => { Side.sound-selected = i; Side.sound-seek(i); root.done(); } }
+                }
+                Rectangle {
+                    x: parent.width * min(1, root.position / root.duration);
+                    width: 2px;
+                    height: 100%;
+                    background: Theme.bad;
+                }
+            }
+        }
+    }
+}
+
+export component SidePanel inherits Panel {
+    // trả phím tắt (Space, ← →, M) về cửa sổ sau khi bấm nút
+    callback done();
+
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 6px;
+            Pill {
+                text: "Viết phim";
+                on: Side.tab == "write";
+                horizontal-stretch: 1;
+                clicked => { Side.tab = "write"; root.done(); }
+            }
+            Pill {
+                text: Side.open-count > 0 ? "Đánh dấu (" + Side.open-count + ")" : "Đánh dấu";
+                on: Side.tab == "marks";
+                horizontal-stretch: 1;
+                clicked => { Side.tab = "marks"; root.done(); }
+            }
+            Pill {
+                text: Side.busy ? "Claude ●" : "Claude";
+                on: Side.tab == "chat";
+                horizontal-stretch: 1;
+                clicked => { Side.tab = "chat"; root.done(); }
+            }
+            Pill {
+                text: "Kịch bản";
+                on: Side.tab == "scripts";
+                horizontal-stretch: 1;
+                clicked => { Side.tab = "scripts"; Scripts.load(); root.done(); }
+            }
+        }
+
+        Pill {
+            text: Side.sounds.length > 0 ? "Âm thanh trong video (" + Side.sounds.length + ")" : "Âm thanh trong video";
+            on: Side.tab == "sounds";
+            clicked => { Side.tab = "sounds"; root.done(); }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            Pill {
+                text: "Giọng: " + Side.voice-label + (Side.voices-open ? " ▲" : " ▼");
+                horizontal-stretch: 1;
+                clicked => { Side.voices-open = !Side.voices-open; root.done(); }
+            }
+            Pill { text: "9:16"; on: Side.ratio == "9:16"; clicked => { Side.pick-ratio("9:16"); root.done(); } }
+            Pill { text: "16:9"; on: Side.ratio == "16:9"; clicked => { Side.pick-ratio("16:9"); root.done(); } }
+        }
+
+        if Side.voices-open: Rectangle {
+            background: Theme.panel2;
+            border-radius: 10px;
+            height: list.preferred-height;
+            list := VerticalLayout {
+                padding: 4px;
+                for v in Side.voices: Rectangle {
+                    height: 30px;
+                    border-radius: 7px;
+                    background: v.selected ? #7c5cff30 : vt.has-hover ? Theme.panel3 : transparent;
+                    vt := TouchArea { clicked => { Side.pick-voice(v.name); root.done(); } }
+                    Text { x: 10px; height: 100%; text: v.label; color: Theme.text; vertical-alignment: center; }
+                    Text { x: parent.width - self.width - 44px; height: 100%; text: Side.voice-loading == v.name ? "đang tạo mẫu…" : v.hint; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
+                    if v.name != "auto": IconButton {
+                        x: parent.width - 32px;
+                        y: 2px;
+                        width: 26px;
+                        height: 26px;
+                        icon: @image-url("icons/play.svg");
+                        tip: "Nghe thử";
+                        clicked => { Side.play-voice(v.name); }
+                    }
+                }
+            }
+        }
+
+        if Side.tab == "scripts": ScriptsPane { done => { root.done(); } }
+
+        // ---------- Viết phim (ý tưởng + phong cách + phim hoạt hình đã lưu) ----------
+        if Side.tab == "write": WritePane { done => { root.done(); } }
+
+        // ---------- Âm thanh ----------
+        if Side.tab == "sounds": VerticalLayout {
+            spacing: 8px;
+            vertical-stretch: 1;
+            if Side.sounds-empty != "": VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                spacing: 10px;
+                padding: 16px;
+                Text { text: Side.sounds-empty; color: Theme.faint; wrap: word-wrap; horizontal-alignment: center; }
+                if Side.sounds-can-ask: Pill { text: "Nhờ Claude tách âm thanh"; primary: true; height: 34px; enabled: !Side.busy; clicked => { Side.sounds-ask(); root.done(); } }
+            }
+            if Side.sounds-empty == "": ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    for s[i] in Side.sounds: Rectangle {
+                        background: row.has-hover ? Theme.panel3 : Theme.panel2;
+                        border-radius: 8px;
+                        height: 46px;
+                        // bấm cả dòng: nhảy video tới chỗ âm thanh bắt đầu
+                        row := TouchArea { clicked => { Side.sound-seek(i); root.done(); } }
+                        HorizontalLayout {
+                            padding: 6px;
+                            spacing: 8px;
+                            Rectangle {
+                                width: 4px;
+                                border-radius: 2px;
+                                background: s.kind == "voice" ? Theme.accent : s.kind == "music" ? Theme.ok : s.kind == "fx" ? #f7b955 : Theme.muted;
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                opacity: s.removed ? 0.4 : 1;
+                                Text { text: s.label + " · " + s.time + (s.removed ? " · đã bỏ" : ""); color: Theme.muted; font-size: 11px; }
+                                Text { text: s.name; color: Theme.text; overflow: elide; }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                IconButton { icon: @image-url("icons/play.svg"); tip: "Nghe riêng"; width: 26px; height: 26px; clicked => { Side.sound-play(i); root.done(); } }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Pill { text: s.removed ? "Lấy lại" : "Bỏ"; height: 24px; clicked => { Side.sound-toggle(i); root.done(); } }
+                            }
+                        }
+                    }
+                }
+            }
+            if Side.sounds-empty == "": Pill {
+                text: Side.sounds-removed > 0 ? "Xuất bản mới (bỏ " + Side.sounds-removed + " âm thanh)" : "Bấm \"Bỏ\" ở âm thanh không muốn";
+                primary: true;
+                height: 34px;
+                enabled: Side.sounds-removed > 0 && !Side.busy;
+                clicked => { Side.sounds-export(); root.done(); }
+            }
+        }
+
+        // ---------- Đánh dấu ----------
+        if Side.tab == "marks": VerticalLayout {
+            spacing: 8px;
+            vertical-stretch: 1;
+            if Side.marks-empty != "": VerticalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                padding: 16px;
+                Text { text: Side.marks-empty; color: Theme.faint; wrap: word-wrap; horizontal-alignment: center; }
+            }
+            if Side.marks-empty == "": ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    for m in Side.marks: Rectangle {
+                        background: Theme.panel2;
+                        border-radius: 10px;
+                        opacity: m.status == "done" ? 0.6 : 1;
+                        VerticalLayout {
+                            padding: 8px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                height: 58px;
+                                Rectangle {
+                                    width: 58px;
+                                    border-radius: 7px;
+                                    clip: true;
+                                    background: #05060a;
+                                    TouchArea { clicked => { Side.mark-seek(m.id); root.done(); } }
+                                    if m.has-frame: Image { source: m.frame; width: 100%; height: 100%; image-fit: contain; }
+                                    if !m.has-frame: Text { text: "không có\nảnh"; color: Theme.faint; font-size: 10px; width: 100%; height: 100%; horizontal-alignment: center; vertical-alignment: center; }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    alignment: center;
+                                    spacing: 3px;
+                                    HorizontalLayout {
+                                        alignment: start;
+                                        Pill { text: m.time; height: 22px; clicked => { Side.mark-seek(m.id); root.done(); } }
+                                    }
+                                    Text { text: m.status-label; color: m.status == "open" ? #f7b955 : m.status == "done" ? Theme.ok : Theme.muted; font-size: 11px; }
+                                    if m.scene != "": Text { text: m.scene; color: Theme.faint; font-size: 11px; overflow: elide; }
+                                }
+                                VerticalLayout {
+                                    alignment: start;
+                                    Pill { text: m.status == "done" ? "Mở lại" : "Xong"; height: 24px; clicked => { Side.mark-done(m.id); root.done(); } }
+                                }
+                                VerticalLayout {
+                                    alignment: start;
+                                    IconButton { icon: @image-url("icons/trash.svg"); tip: "Xoá đánh dấu"; width: 24px; height: 24px; clicked => { Side.mark-delete(m.id); root.done(); } }
+                                }
+                            }
+                            LineEdit {
+                                text: m.note;
+                                placeholder-text: "Chỗ này chưa ổn vì…";
+                                edited(t) => { Side.mark-note(m.id, t); }
+                                accepted => { root.done(); }
+                            }
+                        }
+                    }
+                }
+            }
+            Pill {
+                text: Side.open-count > 0 ? "Gửi " + Side.open-count + " đánh dấu cho Claude sửa" : "Gửi cho Claude sửa";
+                primary: true;
+                height: 34px;
+                enabled: Side.open-count > 0 && !Side.busy;
+                clicked => { Side.send-marks(); root.done(); }
+            }
+        }
+
+        // ---------- Claude ----------
+        if Side.tab == "chat": VerticalLayout {
+            spacing: 8px;
+            vertical-stretch: 1;
+            thread := ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                // có tin mới thì cuộn xuống cuối
+                changed content-height => { self.content-y = min(0px, self.visible-height - self.content-height); }
+                init => { self.content-y = min(0px, self.visible-height - self.content-height); }
+                VerticalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    if Side.chat.length == 0: Text { text: "Nhờ Claude dựng hoặc sửa video. Ví dụ: “làm video 30 giây dạy 4 cách nói cảm ơn”."; color: Theme.faint; wrap: word-wrap; horizontal-alignment: center; }
+                    for item in Side.chat: Bubble { item: item; }
+                    if Side.busy: Text { text: "Claude đang làm việc…"; color: Theme.accent; font-size: 12px; }
+                }
+            }
+            FocusScope {
+                height: 74px;
+                // Enter gửi, Shift+Enter xuống dòng
+                capture-key-pressed(e) => {
+                    if (e.text == Key.Return && !e.modifiers.shift) { Side.send(); return accept; }
+                    return reject;
+                }
+                TextEdit {
+                    width: 100%;
+                    height: 100%;
+                    text <=> Side.prompt;
+                    placeholder-text: "Nhờ Claude… (Enter gửi, Shift+Enter xuống dòng)";
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Pill { text: "Cuộc mới"; enabled: !Side.busy; clicked => { Side.new-chat(); root.done(); } }
+                Rectangle { horizontal-stretch: 1; }
+                if Side.busy: Pill { text: "Dừng"; danger: true; clicked => { Side.stop(); root.done(); } }
+                Pill { text: "Gửi"; primary: true; enabled: !Side.busy; clicked => { Side.send(); } }
+            }
+        }
+    }
+}

@@ -1,0 +1,634 @@
+// Studio hoạt hình: kho bên trái, khung xem kéo thả được, thuộc tính bên phải, timeline nhiều lớp ở dưới.
+import { Slider, LineEdit, TextEdit, ComboBox, CheckBox, ScrollView } from "std-widgets.slint";
+import { Theme, Icon, IconButton, Pill, Panel, Heading } from "common.slint";
+
+export struct LibCard { id: string, label: string, thumb: image, selected: bool }
+export struct FilmCard { name: string, title: string, sub: string, current: bool, header: bool, open: bool }
+export struct Block { id: int, from: float, len: float, y: float, label: string, color: int, selected: bool }
+export struct SceneCell { from: float, len: float, label: string, sub: string, thumb: image, selected: bool }
+export struct Track { label: string, y: float, h: float }
+export struct Mark { at: float, label: string }
+export struct PropRow { key: string, label: string, kind: string, value: string, options: [string], current: int } // head | field | area | choice | check | button
+
+export global Studio {
+    in property <string> title;
+    in-out property <string> lib-tab: "du-an";
+    in property <[LibCard]> cards;
+    in property <[FilmCard]> films;
+    in-out property <string> idea;
+    in-out property <bool> idea-portrait;
+    in-out property <bool> idea-choose; // đề xuất hướng cho tôi chọn trước khi viết
+    in property <bool> outline-waiting; // Claude đã đề xuất, đang chờ người dùng gõ lựa chọn
+    in property <string> outline-text; // các hướng Claude vừa đề xuất
+    in property <[string]> lemo-filters; // lọc lưới phong cách theo nhóm; mục 0 = tất cả
+    in-out property <int> lemo-filter;
+    in-out property <int> lemo-cat; // phong cách đang chọn: nhóm (0 = không dùng) và vị trí trong nhóm
+    in-out property <int> lemo-pick;
+    in property <string> lemo-name;
+    in property <image> lemo-thumb;
+    callback lemo-clear();
+    in property <[LibCard]> lemo-cards; // lưới ảnh chọn phong cách
+    in-out property <bool> lemo-gallery-open;
+    callback lemo-open(); // mở (hoặc lọc lại) lưới phong cách
+    callback lemo-choose(string);
+    callback show-editor(); // chuyển sang trình sửa phim hoạt hình
+    callback project-toggle(string);
+    in-out property <bool> write-open: true; // mở/đóng khung "Claude viết phim" cho danh sách phim đỡ bị đẩy xuống
+    in property <bool> claude-busy;
+    in property <string> claude-status;
+
+    in property <image> frame;
+    in property <float> frame-aspect: 1.7778;
+    in property <string> time-text;
+    in property <string> scene-text;
+    in property <bool> playing;
+    in property <float> time;
+    in property <float> total: 1;
+    in property <bool> loop-scene;
+    in property <bool> subtitles: true;
+
+    in property <[Block]> blocks;
+    in property <[SceneCell]> scenes;
+    in property <[Track]> tracks;
+    in property <float> tracks-height: 130;
+    in property <[Mark]> marks;
+    in-out property <float> zoom: 44; // điểm ảnh mỗi giây
+    in-out property <float> scroll; // giây ở mép trái
+
+    in-out property <string> right-tab: "props";
+    in property <string> props-title;
+    in property <[PropRow]> props;
+    in property <image> props-icon;
+    in property <bool> has-icon;
+    in property <string> notes;
+    in property <string> selected-label;
+    in property <bool> can-undo;
+    in property <bool> can-redo;
+    in property <bool> has-selection;
+
+    callback lib-open(string);
+    callback lib-pick(string);
+    callback film-open(string);
+    callback film-new();
+    callback film-sample();
+    callback film-delete(string);
+    callback claude-write();
+    callback outline-cancel();
+    callback claude-stop();
+    callback canvas-down(float, float);
+    callback canvas-move(float, float);
+    callback canvas-up();
+    callback toggle-play();
+    callback to-start();
+    callback jump-scene(int);
+    callback step(int);
+    callback seek(float);
+    callback speed(string);
+    callback set-loop(bool);
+    callback set-subtitles(bool);
+    callback block-down(int);
+    callback block-drag(int, bool, float);
+    callback scene-down(int);
+    callback scene-drag(int, float);
+    callback zoom-changed();
+    callback undo();
+    callback redo();
+    callback split();
+    callback duplicate();
+    callback delete();
+    callback add-scene();
+    callback move-scene(int);
+    callback prop-set(string, string);
+    callback prop-button(string);
+    callback notes-set(string);
+    callback make-voices();
+    callback export-video();
+    callback save-frame();
+}
+
+component TimelineBlock inherits Rectangle {
+    in property <Block> block;
+    callback done();
+    property <length> drag: 0px;
+    property <bool> resizing: false;
+    x: (root.block.from - Studio.scroll) * Studio.zoom * 1px;
+    y: root.block.y * 1px;
+    width: max(8px, root.block.len * Studio.zoom * 1px - 2px);
+    height: 20px;
+
+    // phần nhìn thấy trôi theo chuột; vùng bấm đứng yên để phép đo kéo không tự đuổi theo chính nó
+    Rectangle {
+        x: root.resizing ? 0px : root.drag;
+        width: max(8px, root.width + (root.resizing ? root.drag : 0px));
+        height: 100%;
+        border-radius: 5px;
+        clip: true;
+        background: root.block.color == 0 ? #f2c230 : root.block.color == 1 ? #c9a6f5 : root.block.color == 2 ? #8ccbff : root.block.color == 3 ? #ffa95e : #7fdc9a;
+        border-width: root.block.selected ? 2px : 0px;
+        border-color: white;
+        Text { x: 5px; width: parent.width - 7px; height: 100%; text: root.block.label; color: #14161d; font-size: 11px; vertical-alignment: center; overflow: elide; }
+        Rectangle { x: parent.width - 4px; width: 3px; y: 4px; height: parent.height - 8px; background: #00000050; }
+    }
+    ta := TouchArea {
+        mouse-cursor: self.mouse-x > self.width - 8px ? MouseCursor.ew-resize : MouseCursor.grab;
+        moved => { if (self.pressed) { root.drag = self.mouse-x - self.pressed-x; } }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                root.resizing = self.mouse-x > self.width - 8px;
+                Studio.block-down(root.block.id);
+            }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                if (abs(root.drag / 1px) > 3) { Studio.block-drag(root.block.id, root.resizing, root.drag / 1px / Studio.zoom); }
+                root.drag = 0px;
+                root.done();
+            }
+        }
+    }
+}
+
+component SceneBox inherits Rectangle {
+    in property <SceneCell> cell;
+    in property <int> index;
+    callback done();
+    property <length> drag: 0px;
+    x: (root.cell.from - Studio.scroll) * Studio.zoom * 1px;
+    width: max(10px, root.cell.len * Studio.zoom * 1px - 2px);
+    height: 46px;
+    Rectangle {
+        width: max(10px, root.width + root.drag);
+        height: 100%;
+        border-radius: 7px;
+        clip: true;
+        background: #232838;
+        Image { source: root.cell.thumb; width: 100%; height: 100%; image-fit: cover; opacity: 0.85; }
+        Rectangle {
+            x: 3px;
+            y: 3px;
+            width: min(parent.width - 6px, name.preferred-width + 10px);
+            height: 15px;
+            border-radius: 4px;
+            background: #000000b0;
+            clip: true;
+            name := Text { x: 5px; text: root.cell.label; color: white; font-size: 10px; font-weight: 700; vertical-alignment: center; height: 100%; }
+        }
+        Text { x: parent.width - self.preferred-width - 6px; y: parent.height - 16px; text: root.cell.sub; color: white; font-size: 10px; font-weight: 700; }
+        Rectangle { width: 100%; height: 100%; border-radius: 7px; border-width: root.cell.selected ? 2px : 1px; border-color: root.cell.selected ? #f2c230 : #ffffff30; }
+    }
+    ta := TouchArea {
+        property <bool> edge;
+        mouse-cursor: self.mouse-x > self.width - 9px ? MouseCursor.ew-resize : MouseCursor.pointer;
+        moved => { if (self.pressed && self.edge) { root.drag = self.mouse-x - self.pressed-x; } }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                self.edge = self.mouse-x > self.width - 9px;
+                Studio.scene-down(root.index);
+            }
+            if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                if (abs(root.drag / 1px) > 3) { Studio.scene-drag(root.index, root.drag / 1px / Studio.zoom); }
+                root.drag = 0px;
+                root.done();
+            }
+        }
+    }
+}
+
+// Lưới ảnh chọn phong cách Lemo-Opuscar, phủ lên cả cửa sổ (đặt ở gốc App).
+export component LemoGallery inherits Rectangle {
+    background: #05060ad0;
+    TouchArea { clicked => { Studio.lemo-gallery-open = false; } }
+    Rectangle {
+        width: min(parent.width - 40px, 860px);
+        height: min(parent.height - 40px, 640px);
+        border-radius: 16px;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.line;
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 10px;
+            HorizontalLayout {
+                spacing: 10px;
+                Text { text: "Chọn phong cách phim"; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                ComboBox { width: 220px; model: Studio.lemo-filters; current-index <=> Studio.lemo-filter; selected => { Studio.lemo-open(); } }
+                Pill { text: "Đóng"; clicked => { Studio.lemo-gallery-open = false; } }
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: ceil(Studio.lemo-cards.length / 4) * 112px;
+                Rectangle {
+                    width: parent.visible-width;
+                    height: ceil(Studio.lemo-cards.length / 4) * 112px;
+                    for card[i] in Studio.lemo-cards: Rectangle {
+                        x: mod(i, 4) * (parent.width / 4) + 3px;
+                        y: floor(i / 4) * 112px + 3px;
+                        width: parent.width / 4 - 6px;
+                        height: 106px;
+                        border-radius: 9px;
+                        clip: true;
+                        background: lt.has-hover ? Theme.panel3 : Theme.panel2;
+                        border-width: card.selected ? 2px : 0px;
+                        border-color: #f2c230;
+                        lt := TouchArea { clicked => { Studio.lemo-choose(card.id); } }
+                        Image { x: 0px; y: 0px; width: parent.width; height: 80px; source: card.thumb; image-fit: cover; }
+                        Text { x: 6px; y: 84px; width: parent.width - 12px; text: card.label; color: Theme.text; font-size: 11px; overflow: elide; }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Khung "viết phim": ý tưởng, phong cách Lemo, danh sách phim hoạt hình. Dùng chung cho Studio và màn video.
+export component WritePane inherits VerticalLayout {
+    callback done();
+        spacing: 6px;
+        vertical-stretch: 1;
+        HorizontalLayout {
+            spacing: 6px;
+            Pill { text: "+ Phim trống"; horizontal-stretch: 1; clicked => { Studio.film-new(); Studio.show-editor(); root.done(); } }
+            Pill { text: "Phim mẫu"; horizontal-stretch: 1; clicked => { Studio.film-sample(); Studio.show-editor(); root.done(); } }
+        }
+        Rectangle {
+            height: 20px;
+            wt := TouchArea { clicked => { Studio.write-open = !Studio.write-open; } }
+            Heading { text: (Studio.write-open ? "▼ " : "› ") + "CLAUDE VIẾT PHIM"; }
+        }
+        if Studio.write-open || Studio.outline-waiting: VerticalLayout {
+        spacing: 8px;
+        // các hướng Claude vừa đề xuất: đọc ngay tại đây, khỏi sang tab khác
+        if Studio.outline-waiting: Rectangle {
+            height: 190px;
+            background: #151b2c;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #2c3552;
+            ScrollView {
+                content-width: self.visible-width;
+                VerticalLayout {
+                    padding: 8px;
+                    Text { text: Studio.outline-text != "" ? Studio.outline-text : "Claude đang nghĩ các hướng…"; color: Studio.outline-text != "" ? #e6eaf5 : Theme.muted; font-size: 12px; wrap: word-wrap; }
+                }
+            }
+        }
+        TextEdit { height: 64px; text <=> Studio.idea; placeholder-text: Studio.outline-waiting ? "Gõ hướng bạn chọn…" : "Ý tưởng, ví dụ: kể chuyện Thánh Gióng 1 phút…"; wrap: word-wrap; }
+        if !Studio.outline-waiting: Text { text: "Phong cách Lemo-Opuscar (tuỳ chọn)"; color: Theme.muted; font-size: 11px; }
+        if !Studio.outline-waiting: HorizontalLayout {
+            spacing: 8px;
+            if Studio.lemo-cat > 0: Image { source: Studio.lemo-thumb; width: 64px; height: 36px; image-fit: cover; }
+            Text { text: Studio.lemo-cat > 0 ? Studio.lemo-name : "Chưa chọn"; color: Studio.lemo-cat > 0 ? #e6eaf5 : Theme.faint; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Pill { text: Studio.lemo-cat > 0 ? "Đổi" : "Chọn…"; clicked => { Studio.lemo-open(); root.done(); } }
+            if Studio.lemo-cat > 0: Pill { text: "Bỏ"; clicked => { Studio.lemo-clear(); root.done(); } }
+        }
+        if !Studio.outline-waiting && Studio.lemo-cat == 0: CheckBox { text: "Cho tôi chọn hướng trước"; checked <=> Studio.idea-choose; }
+        if Studio.outline-waiting: HorizontalLayout {
+            spacing: 6px;
+            Text { text: "Chọn một hướng rồi gửi"; color: #f7d35c; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+            Pill { text: "Bỏ"; clicked => { Studio.outline-cancel(); root.done(); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            if !Studio.outline-waiting: CheckBox { text: "Khung dọc"; checked <=> Studio.idea-portrait; }
+            Rectangle { horizontal-stretch: 1; }
+            Pill { text: Studio.outline-waiting ? "Gửi lựa chọn" : "Claude viết"; primary: true; enabled: !Studio.claude-busy; clicked => { Studio.claude-write(); root.done(); } }
+        }
+        }
+        Heading { text: "PHIM ĐÃ LƯU"; }
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            VerticalLayout {
+                spacing: 5px;
+                alignment: start;
+                if Studio.films.length == 0: Text { text: "Chưa có. Phim được lưu tự động khi bạn sửa."; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+                for film in Studio.films: Rectangle {
+                    height: film.header ? 28px : 46px;
+                    if film.header: Rectangle {
+                        border-radius: 6px;
+                        background: ht.has-hover ? Theme.panel3 : transparent;
+                        ht := TouchArea { clicked => { Studio.project-toggle(film.name); } }
+                        Text { x: 6px; width: parent.width - 12px; text: (film.open ? "▼ " : "› ") + film.title; color: Theme.muted; font-size: 11px; font-weight: 700; vertical-alignment: center; overflow: elide; }
+                    }
+                    if !film.header: Rectangle {
+                        width: parent.width;
+                        height: parent.height;
+                    border-radius: 9px;
+                    background: ft.has-hover ? Theme.panel3 : Theme.panel2;
+                    border-width: film.current ? 1px : 0px;
+                    border-color: #f2c230;
+                    ft := TouchArea { clicked => { Studio.film-open(film.name); Studio.show-editor(); root.done(); } }
+                    Text { x: 9px; y: 6px; width: parent.width - 40px; text: film.title; color: Theme.text; font-weight: 600; overflow: elide; }
+                    Text { x: 9px; y: 26px; width: parent.width - 40px; text: film.sub; color: Theme.faint; font-size: 11px; overflow: elide; }
+                    IconButton { x: parent.width - 32px; y: 9px; icon: @image-url("icons/trash.svg"); tip: "Xoá phim"; clicked => { Studio.film-delete(film.name); } }
+                    }
+                }
+            }
+        }
+}
+
+export component StudioView inherits VerticalLayout {
+    in property <string> job;
+    callback done();
+    spacing: 8px;
+
+    // ---------- Thanh công cụ của phim ----------
+    HorizontalLayout {
+        height: 32px;
+        spacing: 8px;
+        Text { text: Studio.title; color: Theme.text; font-size: 14px; font-weight: 700; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+        if Studio.claude-busy || root.job != "": Rectangle {
+            width: 480px;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #f2c230;
+            background: #f2c23022;
+            Text { x: 14px; width: parent.width - (Studio.claude-busy ? 90px : 28px); height: 100%; vertical-alignment: center; overflow: elide; color: #f7d35c; font-size: 12px; font-weight: 600; text: Studio.claude-busy ? "ĐANG CHẠY · " + Studio.claude-status : root.job; }
+            if Studio.claude-busy: Pill { x: parent.width - 65px; y: 2px; height: parent.height - 4px; width: 62px; text: "Dừng"; danger: true; clicked => { Studio.claude-stop(); root.done(); } }
+        }
+        VerticalLayout { alignment: center; Pill { text: "Tạo giọng đọc"; enabled: root.job == ""; clicked => { Studio.make-voices(); root.done(); } } }
+        VerticalLayout { alignment: center; Pill { text: "Lưu ảnh khung"; clicked => { Studio.save-frame(); root.done(); } } }
+        VerticalLayout { alignment: center; Pill { text: "● Xuất video"; primary: true; enabled: root.job == ""; clicked => { Studio.export-video(); root.done(); } } }
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+        vertical-stretch: 1;
+
+        // ---------- Kho ----------
+        Panel {
+            width: 250px;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 4px;
+                    Pill { text: "Dự án"; horizontal-stretch: 1; on: Studio.lib-tab == "du-an"; clicked => { Studio.lib-open("du-an"); root.done(); } }
+                    Pill { text: "Nhân vật"; horizontal-stretch: 1; on: Studio.lib-tab == "nhan-vat"; clicked => { Studio.lib-open("nhan-vat"); root.done(); } }
+                    Pill { text: "Bối cảnh"; horizontal-stretch: 1; on: Studio.lib-tab == "boi-canh"; clicked => { Studio.lib-open("boi-canh"); root.done(); } }
+                }
+                HorizontalLayout {
+                    spacing: 4px;
+                    Pill { text: "Đồ vật"; horizontal-stretch: 1; on: Studio.lib-tab == "do-vat"; clicked => { Studio.lib-open("do-vat"); root.done(); } }
+                    Pill { text: "Chữ & lời"; horizontal-stretch: 1; on: Studio.lib-tab == "chu"; clicked => { Studio.lib-open("chu"); root.done(); } }
+                }
+                if Studio.lib-tab == "du-an": WritePane { done => { root.done(); } }
+                if Studio.lib-tab == "chu": VerticalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    vertical-stretch: 1;
+                    Text { text: "Thêm vào cảnh đang xem, tại vạch phát."; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+                    Pill { text: "+ Chữ trên màn hình"; height: 34px; clicked => { Studio.lib-pick("chu"); root.done(); } }
+                    Pill { text: "+ Lời người dẫn chuyện"; height: 34px; clicked => { Studio.lib-pick("loi"); root.done(); } }
+                    Pill { text: "+ Ảnh thật (chọn file)…"; height: 34px; clicked => { Studio.lib-pick("anh"); root.done(); } }
+                    Text { text: "Muốn nhân vật nói hay cử động: bấm vào nhân vật trên khung hình rồi dùng hai nút ở bảng Thuộc tính."; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+                }
+                if Studio.lib-tab == "nhan-vat" || Studio.lib-tab == "boi-canh" || Studio.lib-tab == "do-vat": ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    content-height: ceil(Studio.cards.length / 2) * 104px;
+                    Rectangle {
+                        width: parent.visible-width;
+                        height: ceil(Studio.cards.length / 2) * 104px;
+                        for card[i] in Studio.cards: Rectangle {
+                            x: mod(i, 2) * (parent.width / 2) + 2px;
+                            y: floor(i / 2) * 104px + 2px;
+                            width: parent.width / 2 - 4px;
+                            height: 100px;
+                            border-radius: 9px;
+                            background: ct.has-hover ? Theme.panel3 : Theme.panel2;
+                            border-width: card.selected ? 2px : 0px;
+                            border-color: #f2c230;
+                            accessible-role: button;
+                            accessible-label: card.label;
+                            ct := TouchArea { clicked => { Studio.lib-pick(card.id); root.done(); } }
+                            Image { x: 6px; y: 5px; width: parent.width - 12px; height: 72px; source: card.thumb; image-fit: contain; }
+                            Text { y: 80px; width: 100%; text: card.label; color: Theme.muted; font-size: 11px; horizontal-alignment: center; overflow: elide; }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---------- Khung xem ----------
+        VerticalLayout {
+            spacing: 6px;
+            horizontal-stretch: 1;
+            Rectangle {
+                vertical-stretch: 1;
+                min-height: 120px;
+                background: #05060a;
+                border-radius: 10px;
+                clip: true;
+                Image {
+                    width: 100%;
+                    height: 100%;
+                    source: Studio.frame;
+                    image-fit: contain;
+                }
+                canvas := TouchArea {
+                    // chỗ hình thật sự nằm trong khung (giữ tỉ lệ)
+                    property <length> shown-w: self.width / 1px > self.height / 1px * Studio.frame-aspect ? self.height * Studio.frame-aspect : self.width;
+                    property <length> shown-h: self.shown-w / Studio.frame-aspect;
+                    property <float> fx: (self.mouse-x - (self.width - self.shown-w) / 2) / max(1px, self.shown-w);
+                    property <float> fy: (self.mouse-y - (self.height - self.shown-h) / 2) / max(1px, self.shown-h);
+                    mouse-cursor: self.pressed ? MouseCursor.move : MouseCursor.default;
+                    moved => { if (self.pressed) { Studio.canvas-move(self.fx, self.fy); } }
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) { root.done(); Studio.canvas-down(self.fx, self.fy); }
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) { Studio.canvas-up(); }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 32px;
+                spacing: 6px;
+                VerticalLayout { alignment: center; Pill { text: "|◄"; clicked => { Studio.to-start(); root.done(); } } }
+                VerticalLayout { alignment: center; Pill { text: "◄|"; clicked => { Studio.jump-scene(-1); root.done(); } } }
+                VerticalLayout { alignment: center; Pill { text: Studio.playing ? "Dừng" : "► Phát"; primary: true; width: 70px; clicked => { Studio.toggle-play(); root.done(); } } }
+                VerticalLayout { alignment: center; Pill { text: "|►"; clicked => { Studio.jump-scene(1); root.done(); } } }
+                Text { text: Studio.time-text; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                Text { text: Studio.scene-text; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                ComboBox { width: 74px; model: ["0.5×", "1×", "1.5×", "2×"]; current-index: 1; selected(v) => { Studio.speed(v); root.done(); } }
+                VerticalLayout { alignment: center; Pill { text: "Phụ đề"; on: Studio.subtitles; clicked => { Studio.set-subtitles(!Studio.subtitles); root.done(); } } }
+                VerticalLayout { alignment: center; Pill { text: "Lặp cảnh"; on: Studio.loop-scene; clicked => { Studio.set-loop(!Studio.loop-scene); root.done(); } } }
+            }
+        }
+
+        // ---------- Thuộc tính ----------
+        Panel {
+            width: 266px;
+            VerticalLayout {
+                padding: 8px;
+                spacing: 6px;
+                HorizontalLayout {
+                    spacing: 6px;
+                    Pill { text: "Thuộc tính"; horizontal-stretch: 1; on: Studio.right-tab == "props"; clicked => { Studio.right-tab = "props"; root.done(); } }
+                    Pill { text: "Ghi chú"; horizontal-stretch: 1; on: Studio.right-tab == "notes"; clicked => { Studio.right-tab = "notes"; root.done(); } }
+                }
+                if Studio.right-tab == "notes": TextEdit {
+                    vertical-stretch: 1;
+                    text: Studio.notes;
+                    wrap: word-wrap;
+                    placeholder-text: "Ghi chú cho phim này…";
+                    edited(t) => { Studio.notes-set(t); }
+                }
+                if Studio.right-tab == "props": Text { text: Studio.props-title; color: Theme.text; font-weight: 700; overflow: elide; }
+                if Studio.right-tab == "props": ScrollView {
+                    vertical-stretch: 1;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        spacing: 5px;
+                        alignment: start;
+                        padding-right: 8px;
+                        if Studio.has-icon: Rectangle {
+                            height: 116px;
+                            border-radius: 9px;
+                            background: #26304a;
+                            Image { width: 100%; height: 100%; source: Studio.props-icon; image-fit: contain; }
+                        }
+                        for row in Studio.props: VerticalLayout {
+                            spacing: 2px;
+                            if row.kind == "head": Text { text: row.label; color: Theme.muted; font-size: 11px; font-weight: 700; wrap: word-wrap; }
+                            if row.kind == "field" || row.kind == "choice" || row.kind == "area": Text { text: row.label; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+                            if row.kind == "field": LineEdit {
+                                text: row.value;
+                                // áp dụng khi nhấn Enter, để số đang gõ dở không bị sửa ngang
+                                accepted(t) => { Studio.prop-set(row.key, t); root.done(); }
+                            }
+                            if row.kind == "area": TextEdit {
+                                height: 62px;
+                                text: row.value;
+                                wrap: word-wrap;
+                                edited(t) => { Studio.prop-set(row.key, t); }
+                            }
+                            if row.kind == "choice": ComboBox {
+                                model: row.options;
+                                current-index: row.current;
+                                selected(v) => { Studio.prop-set(row.key, v); root.done(); }
+                            }
+                            if row.kind == "check": CheckBox {
+                                text: row.label;
+                                checked: row.value == "1";
+                                toggled => { Studio.prop-set(row.key, self.checked ? "1" : "0"); root.done(); }
+                            }
+                            if row.kind == "button": Pill { text: row.label; clicked => { Studio.prop-button(row.key); root.done(); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---------- Timeline ----------
+    // cửa sổ thấp thì timeline nhường chỗ, không đẩy gì ra ngoài
+    Panel {
+        min-height: 214px;
+        preferred-height: 288px;
+        max-height: 288px;
+        vertical-stretch: 0;
+        VerticalLayout {
+            padding: 8px;
+            spacing: 5px;
+            HorizontalLayout {
+                height: 28px;
+                spacing: 6px;
+                Pill { text: "Hoàn tác"; enabled: Studio.can-undo; clicked => { Studio.undo(); root.done(); } }
+                Pill { text: "Làm lại"; enabled: Studio.can-redo; clicked => { Studio.redo(); root.done(); } }
+                Pill { text: "Tách cảnh"; clicked => { Studio.split(); root.done(); } }
+                Pill { text: "Nhân bản"; clicked => { Studio.duplicate(); root.done(); } }
+                Pill { text: Studio.has-selection ? "Xoá mục" : "Xoá cảnh"; clicked => { Studio.delete(); root.done(); } }
+                Pill { text: "+ Cảnh"; clicked => { Studio.add-scene(); root.done(); } }
+                Pill { text: "◄"; clicked => { Studio.move-scene(-1); root.done(); } }
+                Pill { text: "►"; clicked => { Studio.move-scene(1); root.done(); } }
+                Text { text: Studio.selected-label; color: Theme.muted; font-size: 12px; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; preferred-width: 0px; }
+                Text { text: "Thu phóng"; color: Theme.faint; font-size: 11px; vertical-alignment: center; }
+                Slider { width: 120px; minimum: 8; maximum: 140; value <=> Studio.zoom; changed => { Studio.zoom-changed(); } }
+            }
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 4px;
+                Rectangle {
+                    width: 66px;
+                    clip: true;
+                    Text { y: 22px; height: 46px; text: "Cảnh"; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    Rectangle {
+                        y: 72px;
+                        height: parent.height - 72px;
+                        clip: true;
+                        for track in Studio.tracks: Text { x: 0px; y: track.y * 1px + rows.content-y; height: 20px; width: 64px; text: track.label; color: Theme.muted; font-size: 11px; vertical-alignment: center; }
+                    }
+                }
+                // lăn chuột để cuộn theo thời gian
+                area := TouchArea {
+                    horizontal-stretch: 1;
+                    scroll-event(e) => {
+                        Studio.scroll = max(0, Studio.scroll - (e.delta-x + e.delta-y) / 1px / Studio.zoom);
+                        return accept;
+                    }
+                    changed width => { Studio.zoom-changed(); }
+                    Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        clip: true;
+                        background: #0c0e14;
+                        border-radius: 8px;
+                        // thước giờ: bấm hoặc kéo để tua
+                        Rectangle {
+                            y: 0px;
+                            height: 20px;
+                            background: #151924;
+                            clip: true;
+                            for mark in Studio.marks: Text { x: (mark.at - Studio.scroll) * Studio.zoom * 1px + 2px; y: 3px; text: mark.label; color: Theme.faint; font-size: 10px; }
+                            ruler := TouchArea {
+                                moved => { if (self.pressed) { Studio.seek(Studio.scroll + self.mouse-x / 1px / Studio.zoom); } }
+                                pointer-event(e) => { if (e.kind == PointerEventKind.down) { root.done(); Studio.seek(Studio.scroll + self.mouse-x / 1px / Studio.zoom); } }
+                            }
+                        }
+                        Rectangle {
+                            y: 22px;
+                            height: 46px;
+                            clip: true;
+                            for cell[i] in Studio.scenes: SceneBox { cell: cell; index: i; done => { root.done(); } }
+                        }
+                        rows := Flickable {
+                            y: 72px;
+                            height: parent.height - 72px;
+                            width: 100%;
+                            content-height: max(self.height, Studio.tracks-height * 1px);
+                            content-width: self.width;
+                            interactive: false;
+                            for track in Studio.tracks: Rectangle { x: 0px; y: track.y * 1px; height: track.h * 1px - 2px; width: rows.width; background: #ffffff06; }
+                            for block in Studio.blocks: TimelineBlock { block: block; done => { root.done(); } }
+                        }
+                        Rectangle {
+                            x: (Studio.time - Studio.scroll) * Studio.zoom * 1px;
+                            width: 2px;
+                            height: 100%;
+                            background: #ff5a5a;
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                height: 16px;
+                spacing: 6px;
+                Text { width: 66px; text: "Cuộn lớp"; color: Theme.faint; font-size: 10px; vertical-alignment: center; }
+                Slider {
+                    width: 110px;
+                    minimum: 0;
+                    maximum: max(0.001, Studio.tracks-height - rows.height / 1px);
+                    value: -rows.content-y / 1px;
+                    changed(v) => { rows.content-y = -v * 1px; }
+                }
+                Slider {
+                    horizontal-stretch: 1;
+                    minimum: 0;
+                    maximum: max(0.001, Studio.total - area.width / 1px / Studio.zoom + 1);
+                    value <=> Studio.scroll;
+                }
+            }
+        }
+    }
+}

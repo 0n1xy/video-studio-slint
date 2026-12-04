@@ -1,0 +1,569 @@
+import { Slider, LineEdit, ComboBox, ListView, ScrollView } from "std-widgets.slint";
+import { Theme, Icon, IconButton, Pill, Panel, Heading } from "common.slint";
+import { SidePanel, Side, SoundTimeline } from "side.slint";
+import { CutBar, ToolPanel, Tools } from "tools.slint";
+export { Tools, CutBlock, ToolRow } from "tools.slint";
+export { Scripts, ScriptItem, MdBlock } from "scripts.slint";
+import { StudioView, Studio, LemoGallery } from "studio.slint";
+export { Studio, LibCard, FilmCard, Block, SceneCell, Track, Mark, PropRow } from "studio.slint";
+export { Side, MarkRow, Tick, ChatItem, VoiceRow, SoundRow } from "side.slint";
+
+export struct LibRow {
+    rel: string,
+    name: string,
+    sub: string,
+    kind: string,
+    is-dir: bool,
+    open: bool,
+    depth: int,
+    thumb: image,
+    has-thumb: bool,
+    selected: bool,
+    current-folder: bool,
+}
+export struct Chip { name: string, label: string, on: bool }
+export struct Card {
+    name: string,
+    rel: string,
+    title: string,
+    sub: string,
+    thumb: image,
+    selected: bool,
+    versions: [Chip],
+}
+export struct SceneBlock { label: string, from: float, to: float }
+
+export component App inherits Window {
+    in property <bool> test-mode;
+    in-out property <string> mode: "video"; // studio | video
+    in-out property <bool> claude-open: true; // khung Claude bên phải màn Studio
+    title: root.test-mode ? "CỬA SỔ THỬ - đừng bấm" : "Video Studio (Slint)";
+    icon: @image-url("../assets/icon.png");
+    preferred-width: 1480px;
+    preferred-height: 900px;
+    min-width: 1180px;
+    min-height: 680px;
+    background: #0a0c11;
+    default-font-family: "Segoe UI";
+
+    in property <string> project;
+    in property <[LibRow]> rows;
+    in property <string> empty-library;
+    in-out property <string> search;
+    in property <string> kind: "all";
+    in property <[Card]> cards;
+    in property <string> export-count;
+
+    // trình xem
+    in property <string> now-title: "Chưa chọn gì";
+    in property <string> now-sub;
+    in property <string> view: "none"; // none | video | image | audio | error
+    in property <image> frame;
+    in property <string> view-message;
+    in property <bool> playing;
+    in-out property <float> position;
+    in property <float> duration: 1;
+    in property <string> time-text: "0:00.0 / 0:00.0";
+    in property <[SceneBlock]> scenes;
+    in property <int> scene-index: -1;
+    in property <string> scene-text;
+    in property <bool> can-ask-scenes;
+    in property <bool> can-edit;
+    in property <bool> can-learn;
+    in property <bool> dialog-secret;
+
+    // hộp thoại và thông báo
+    in property <string> dialog; // "" | text | confirm | pick
+    in property <string> dialog-title;
+    in property <string> dialog-message;
+    in property <string> dialog-ok: "Lưu";
+    in-out property <string> dialog-value;
+    in property <[LibRow]> folders;
+    in property <string> toast;
+    in property <bool> toast-bad;
+    in property <bool> drop-active;
+    in property <string> drop-target;
+
+    callback refresh();
+    callback open-project();
+    callback image-key();
+    callback change-project();
+    in property <bool> can-update;
+    callback update-app();
+    callback import-files();
+    callback import-folder();
+    callback new-folder();
+    callback search-changed(string);
+    callback kind-picked(string);
+    callback row-clicked(string);
+    callback row-action(string, string);
+    callback card-clicked(string);
+    callback card-delete(string);
+    callback toggle();
+    callback seek(float);
+    callback step(int);
+    callback nudge(float);
+    callback speed(string);
+    callback scene-clicked(int);
+    callback dialog-done(bool, string);
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (root.dialog != "") {
+                if (e.text == Key.Escape) { root.dialog-done(false, ""); return accept; }
+                return reject;
+            }
+            if (root.mode == "studio") {
+                if (e.text == " ") { Studio.toggle-play(); return accept; }
+                if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { Studio.undo(); return accept; }
+                if (e.modifiers.control && (e.text == "y" || e.text == "Y")) { Studio.redo(); return accept; }
+                if (e.text == Key.Delete) { Studio.delete(); return accept; }
+                if (e.text == "s" || e.text == "S") { Studio.split(); return accept; }
+                if (e.text == Key.LeftArrow) { Studio.step(-1); return accept; }
+                if (e.text == Key.RightArrow) { Studio.step(1); return accept; }
+                return reject;
+            }
+            if (e.text == " ") { root.toggle(); return accept; }
+            if (e.text == Key.LeftArrow) { if (e.modifiers.shift) { root.nudge(-1); } else { root.step(-1); } return accept; }
+            if (e.text == Key.RightArrow) { if (e.modifiers.shift) { root.nudge(1); } else { root.step(1); } return accept; }
+            if (e.text == "m" || e.text == "M") { Side.add-mark(); return accept; }
+            if (Tools.cut-open) {
+                if (e.modifiers.control && (e.text == "z" || e.text == "Z")) { Tools.cut-undo(); return accept; }
+                if (e.text == "s" || e.text == "S") { Tools.cut-split(); return accept; }
+                if (e.text == Key.Delete) { Tools.cut-delete(); return accept; }
+            }
+            if (e.text == Key.Delete && Side.sound-selected >= 0) { Side.sound-toggle(Side.sound-selected); return accept; }
+            return reject;
+        }
+
+        VerticalLayout {
+            padding: 12px;
+            spacing: 12px;
+
+            // ---------- Thanh trên ----------
+            HorizontalLayout {
+                height: 34px;
+                spacing: 12px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Rectangle {
+                        width: 30px;
+                        y: 2px;
+                        height: 30px;
+                        border-radius: 9px;
+                        background: @linear-gradient(135deg, #7c5cff 0%, #3b82f6 55%, #22d3ee 100%);
+                        Icon { source: @image-url("icons/play.svg"); tint: white; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                    }
+                    Text { text: "Video Studio"; color: Theme.text; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    if root.test-mode: Text { text: "CỬA SỔ THỬ — đừng bấm"; color: Theme.bad; font-size: 15px; font-weight: 700; vertical-alignment: center; }
+                    Rectangle {
+                        width: min(300px, chip.preferred-width + 44px);
+                        height: 30px;
+                        y: 2px;
+                        border-radius: 15px;
+                        background: Theme.panel;
+                        border-width: 1px;
+                        border-color: Theme.line;
+                        TouchArea { clicked => { root.open-project(); } }
+                        Icon { source: @image-url("icons/folder.svg"); x: 12px; y: 7px; }
+                        chip := Text { text: root.project; x: 34px; width: parent.width - 44px; height: 100%; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    if root.mode == "studio": VerticalLayout { alignment: center; Pill { text: "Claude"; on: root.claude-open; clicked => { root.claude-open = !root.claude-open; keys.focus(); } } }
+                    if root.mode == "studio": VerticalLayout { alignment: center; Pill { text: "← Thư viện video"; clicked => { root.mode = "video"; keys.focus(); } } }
+                    VerticalLayout { alignment: center; Pill { text: "Kho ảnh"; clicked => { root.image-key(); } } }
+                    VerticalLayout { alignment: center; Pill { text: "Đổi dự án"; clicked => { root.change-project(); keys.focus(); } } }
+                    if root.can-update: VerticalLayout { alignment: center; Pill { text: "Cập nhật"; clicked => { root.update-app(); keys.focus(); } } }
+                    VerticalLayout { alignment: center; IconButton { icon: @image-url("icons/refresh.svg"); tip: "Tải lại"; clicked => { root.refresh(); } } }
+                }
+            }
+
+            if root.mode == "studio": HorizontalLayout {
+                spacing: 12px;
+                StudioView { horizontal-stretch: 1; job: Tools.job; done => { keys.focus(); } }
+                if root.claude-open: SidePanel { width: 340px; done => { keys.focus(); } }
+            }
+
+            if root.mode == "video": HorizontalLayout {
+                spacing: 12px;
+
+                // ---------- Thư viện ----------
+                Panel {
+                    width: 330px;
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            spacing: 2px;
+                            Heading { text: "THƯ VIỆN"; horizontal-stretch: 1; }
+                            IconButton { icon: @image-url("icons/upload.svg"); tip: "Nhập file"; clicked => { root.import-files(); } }
+                            IconButton { icon: @image-url("icons/folder-plus.svg"); tip: "Nhập cả thư mục"; clicked => { root.import-folder(); } }
+                            IconButton { icon: @image-url("icons/plus.svg"); tip: "Thư mục mới"; clicked => { root.new-folder(); } }
+                        }
+                        LineEdit {
+                            placeholder-text: "Tìm theo tên file…";
+                            text <=> root.search;
+                            edited(t) => { root.search-changed(t); }
+                        }
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+                            Pill { text: "Tất cả"; on: root.kind == "all"; clicked => { root.kind-picked("all"); } }
+                            Pill { text: "Ảnh"; on: root.kind == "image"; clicked => { root.kind-picked("image"); } }
+                            Pill { text: "Video"; on: root.kind == "video"; clicked => { root.kind-picked("video"); } }
+                            Pill { text: "Âm thanh"; on: root.kind == "audio"; clicked => { root.kind-picked("audio"); } }
+                        }
+                        if root.empty-library != "": Text { text: root.empty-library; color: Theme.faint; wrap: word-wrap; horizontal-alignment: center; }
+                        ListView {
+                            vertical-stretch: 1;
+                            for row in root.rows: Rectangle {
+                                height: 42px;
+                                border-radius: 9px;
+                                background: row.selected ? #7c5cff30 : hover.has-hover || b1.hovering || b2.hovering || b3.hovering ? Theme.panel2 : transparent;
+                                property <length> indent: 6px + row.depth * 16px;
+                                hover := TouchArea { clicked => { root.row-clicked(row.rel); keys.focus(); } }
+                                if row.is-dir: Icon {
+                                    x: parent.indent;
+                                    y: 13px;
+                                    source: @image-url("icons/chevron.svg");
+                                    width: 14px;
+                                    height: 14px;
+                                    transform-rotation: row.open ? 90deg : 0deg;
+                                }
+                                Rectangle {
+                                    x: parent.indent + 18px;
+                                    y: 4px;
+                                    width: 34px;
+                                    height: 34px;
+                                    border-radius: 8px;
+                                    clip: true;
+                                    background: row.is-dir ? transparent : Theme.panel3;
+                                    if row.has-thumb: Image { source: row.thumb; width: 100%; height: 100%; image-fit: cover; }
+                                    if !row.has-thumb: Icon {
+                                        source: row.is-dir ? @image-url("icons/folder.svg") : row.kind == "image" ? @image-url("icons/image.svg") : row.kind == "video" ? @image-url("icons/video.svg") : row.kind == "audio" ? @image-url("icons/music.svg") : @image-url("icons/file.svg");
+                                        tint: row.is-dir ? #f7b955 : Theme.faint;
+                                        x: (parent.width - self.width) / 2;
+                                        y: (parent.height - self.height) / 2;
+                                    }
+                                }
+                                VerticalLayout {
+                                    x: parent.indent + 60px;
+                                    width: parent.width - self.x - (acts.visible ? 82px : 6px);
+                                    y: 4px;
+                                    height: 34px;
+                                    alignment: center;
+                                    Text { text: row.name; color: row.current-folder ? #22d3ee : Theme.text; overflow: elide; }
+                                    Text { text: row.sub; color: Theme.faint; font-size: 11px; overflow: elide; }
+                                }
+                                acts := HorizontalLayout {
+                                    visible: hover.has-hover || b1.hovering || b2.hovering || b3.hovering;
+                                    x: parent.width - 82px;
+                                    width: 80px;
+                                    y: 8px;
+                                    height: 26px;
+                                    b1 := Rectangle {
+                                        out property <bool> hovering: t1.has-hover;
+                                        width: 26px;
+                                        t1 := TouchArea { clicked => { root.row-action("rename", row.rel); } }
+                                        Icon { source: @image-url("icons/pencil.svg"); tint: t1.has-hover ? Theme.text : Theme.muted; width: 14px; height: 14px; x: 6px; y: 6px; }
+                                    }
+                                    b2 := Rectangle {
+                                        out property <bool> hovering: t2.has-hover;
+                                        width: 26px;
+                                        t2 := TouchArea { clicked => { root.row-action("move", row.rel); } }
+                                        Icon { source: @image-url("icons/move.svg"); tint: t2.has-hover ? Theme.text : Theme.muted; width: 14px; height: 14px; x: 6px; y: 6px; }
+                                    }
+                                    b3 := Rectangle {
+                                        out property <bool> hovering: t3.has-hover;
+                                        width: 26px;
+                                        t3 := TouchArea { clicked => { root.row-action("delete", row.rel); } }
+                                        Icon { source: @image-url("icons/trash.svg"); tint: t3.has-hover ? Theme.bad : Theme.muted; width: 14px; height: 14px; x: 6px; y: 6px; }
+                                    }
+                                }
+                            }
+                        }
+                        // ---------- Bản đã dựng (danh sách dọc, ngay dưới thư viện) ----------
+                        if !Tools.cut-open: VerticalLayout {
+                            height: 280px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                height: 16px;
+                                spacing: 10px;
+                                Heading { text: "BẢN ĐÃ DỰNG"; }
+                                Text { text: root.export-count; color: Theme.faint; font-size: 11px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                            }
+                            ScrollView {
+                                vertical-stretch: 1;
+                                content-width: self.visible-width;
+                                content-height: max(40px, root.cards.length * 68px);
+                                Rectangle {
+                                    width: parent.visible-width;
+                                    height: max(40px, root.cards.length * 68px);
+                                    if root.cards.length == 0: Text { text: "Chưa có bản dựng nào."; color: Theme.faint; x: 6px; y: 12px; }
+                                    for card[i] in root.cards: Rectangle {
+                                        y: i * 68px;
+                                        width: parent.width - 4px;
+                                        height: 64px;
+                                        border-radius: 10px;
+                                        clip: true;
+                                        background: Theme.panel;
+                                        border-width: card.selected ? 2px : 1px;
+                                        border-color: card.selected ? Theme.accent : Theme.line;
+                                        ct := TouchArea { clicked => { root.card-clicked(card.name); keys.focus(); } }
+                                        Rectangle {
+                                            x: 4px;
+                                            y: 4px;
+                                            width: 72px;
+                                            height: 56px;
+                                            border-radius: 6px;
+                                            background: #05060a;
+                                            clip: true;
+                                            Image { source: card.thumb; width: 100%; height: 100%; image-fit: cover; }
+                                        }
+                                        Text { x: 84px; y: 5px; width: parent.width - 84px - 28px; text: card.title; color: Theme.text; font-size: 12px; font-weight: 600; overflow: elide; }
+                                        Text { x: 84px; y: 22px; width: parent.width - 90px; text: card.sub; color: Theme.faint; font-size: 11px; overflow: elide; }
+                                        HorizontalLayout {
+                                            x: 84px;
+                                            y: 42px;
+                                            height: 17px;
+                                            width: min(parent.width - 90px, card.versions.length * 30px);
+                                            spacing: 3px;
+                                            for v in card.versions: Rectangle {
+                                                border-radius: 8px;
+                                                background: v.on ? Theme.accent : Theme.panel3;
+                                                TouchArea { clicked => { root.card-clicked(v.name); keys.focus(); } }
+                                                Text { text: v.label; color: v.on ? white : Theme.muted; font-size: 10px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; width: 100%; height: 100%; }
+                                            }
+                                        }
+                                        del := Rectangle {
+                                            x: parent.width - 28px;
+                                            y: 4px;
+                                            width: 22px;
+                                            height: 22px;
+                                            border-radius: 6px;
+                                            visible: ct.has-hover || dt.has-hover;
+                                            background: #000000a0;
+                                            dt := TouchArea { clicked => { root.card-delete(card.name); } }
+                                            Icon { source: @image-url("icons/trash.svg"); tint: dt.has-hover ? Theme.bad : white; width: 13px; height: 13px; x: 4px; y: 4px; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text { text: "Thả file hoặc thư mục vào cửa sổ để nhập"; color: Theme.faint; font-size: 11px; horizontal-alignment: center; }
+                    }
+                }
+
+                // ---------- Trình xem + Bản đã dựng ----------
+                VerticalLayout {
+                    spacing: 12px;
+                    horizontal-stretch: 1;
+                    Panel {
+                        vertical-stretch: 1;
+                        VerticalLayout {
+                            padding: 12px;
+                            spacing: 8px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                height: 20px;
+                                Text { text: root.now-title; color: Theme.text; font-size: 15px; font-weight: 700; overflow: elide; horizontal-stretch: 1; vertical-alignment: center; }
+                                Text { text: root.now-sub; color: Theme.faint; font-size: 12px; vertical-alignment: center; }
+                            }
+                            Rectangle {
+                                vertical-stretch: 1;
+                                min-height: 220px;
+                                background: #05060a;
+                                border-radius: 12px;
+                                clip: true;
+                                TouchArea { clicked => { keys.focus(); if (root.view == "video") { root.toggle(); } } }
+                                if root.view == "video" || root.view == "image": Image { source: root.frame; width: 100%; height: 100%; image-fit: contain; }
+                                if root.view == "audio": Icon { source: @image-url("icons/music.svg"); tint: Theme.accent; width: 72px; height: 72px; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                                if root.view == "none" || root.view == "error": Text {
+                                    text: root.view-message;
+                                    color: root.view == "error" ? Theme.bad : Theme.faint;
+                                    width: parent.width - 40px;
+                                    x: 20px;
+                                    height: parent.height;
+                                    wrap: word-wrap;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            if root.view == "video" || root.view == "audio": VerticalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                vertical-stretch: 0; // phần dư dành hết cho khung hình
+                                Slider {
+                                    minimum: 0;
+                                    maximum: root.duration;
+                                    value <=> root.position;
+                                    changed(v) => { root.seek(v); }
+                                    released => { keys.focus(); }
+                                }
+                                if Side.ticks.length > 0: Rectangle {
+                                    height: 8px;
+                                    for tick in Side.ticks: Rectangle {
+                                        x: 8px + (parent.width - 16px) * min(1, tick.t / root.duration) - 4px;
+                                        width: 8px;
+                                        height: 8px;
+                                        border-radius: 4px;
+                                        background: tick.done ? Theme.ok : #f7b955;
+                                        TouchArea { clicked => { root.seek(tick.t); keys.focus(); } }
+                                    }
+                                }
+                                if root.scenes.length > 0 && !Tools.cut-open: Rectangle {
+                                    height: 28px;
+                                    for s[i] in root.scenes: Rectangle {
+                                        x: parent.width * (s.from / root.duration);
+                                        width: max(4px, parent.width * ((s.to - s.from) / root.duration) - 3px);
+                                        height: 100%;
+                                        border-radius: 7px;
+                                        clip: true;
+                                        background: i == root.scene-index ? Theme.accent : st.has-hover ? #3b3470 : #2a2650;
+                                        st := TouchArea { clicked => { root.scene-clicked(i); keys.focus(); } }
+                                        Text { text: s.label; x: 7px; width: parent.width - 10px; height: 100%; color: #eeeeff; font-size: 11px; font-weight: 600; vertical-alignment: center; overflow: elide; }
+                                    }
+                                }
+                                if root.scene-text != "" && !Tools.cut-open: Text { text: root.scene-text; color: Theme.muted; font-size: 12px; overflow: elide; }
+                                if Side.sounds.length > 0 && !Tools.cut-open: SoundTimeline { position: root.position; duration: root.duration; done => { keys.focus(); } }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    height: 32px;
+                                    IconButton { icon: @image-url("icons/step-back.svg"); tip: "Lùi 1 khung (←)"; clicked => { root.step(-1); keys.focus(); } }
+                                    Rectangle {
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: 17px;
+                                        background: @linear-gradient(135deg, #7c5cff 0%, #3b82f6 55%, #22d3ee 100%);
+                                        accessible-role: button;
+                                        accessible-label: "Phát hoặc dừng";
+                                        TouchArea { clicked => { root.toggle(); keys.focus(); } }
+                                        Icon { source: root.playing ? @image-url("icons/pause.svg") : @image-url("icons/play.svg"); tint: white; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+                                    }
+                                    IconButton { icon: @image-url("icons/step-fwd.svg"); tip: "Tới 1 khung (→)"; clicked => { root.step(1); keys.focus(); } }
+                                    Text { text: root.time-text; color: Theme.muted; font-size: 12px; vertical-alignment: center; }
+                                    Rectangle { horizontal-stretch: 1; }
+                                    if root.view == "video": VerticalLayout {
+                                        alignment: center;
+                                        Pill { text: "Đánh dấu (M)"; on: true; clicked => { Side.add-mark(); keys.focus(); } }
+                                    }
+                                    ComboBox {
+                                        width: 90px;
+                                        model: ["0.5×", "1×", "1.5×", "2×"];
+                                        current-index: 1;
+                                        selected(v) => { root.speed(v); keys.focus(); }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    spacing: 6px;
+                                    height: 28px;
+                                    alignment: start;
+                                    if root.view == "video": Pill { text: "Cắt"; on: Tools.cut-open; clicked => { Tools.toggle-cut(); keys.focus(); } }
+                                    if root.view == "video": Pill { text: "Phụ đề"; clicked => { Tools.open-subs(); keys.focus(); } }
+                                    if root.can-edit && root.view == "video": Pill { text: "Sửa chữ"; clicked => { Tools.open-edit(); keys.focus(); } }
+                                    if root.can-learn && root.view == "video": Pill { text: "Học từ clip"; clicked => { Tools.open-learn(); keys.focus(); } }
+                                    Pill { text: "Xuất file"; clicked => { Tools.export-file(); keys.focus(); } }
+                                    if root.can-ask-scenes: Pill { text: "Lập cảnh"; clicked => { Side.ask-scenes(); keys.focus(); } }
+                                    if Side.sounds-can-ask: Pill { text: "Tách âm thanh"; enabled: !Side.busy; clicked => { Side.sounds-ask(); keys.focus(); } }
+                                }
+                                if root.view == "video" && Tools.cut-open: CutBar { done => { keys.focus(); } }
+                                if Tools.job != "": Text { text: Tools.job; color: Theme.accent; font-size: 12px; overflow: elide; }
+                            }
+                        }
+                    }
+
+                }
+
+                // ---------- Đánh dấu + Claude ----------
+                if Tools.panel == "": SidePanel {
+                    width: 340px;
+                    done => { keys.focus(); }
+                }
+                if Tools.panel != "": ToolPanel {
+                    width: 380px;
+                    done => { keys.focus(); }
+                }
+            }
+        }
+    }
+
+    if Studio.lemo-gallery-open: LemoGallery { }
+
+    if root.drop-active: Rectangle {
+        background: #080a10c0;
+        Rectangle {
+            width: 440px;
+            height: 150px;
+            border-radius: 22px;
+            border-width: 2px;
+            border-color: Theme.accent;
+            background: #7c5cff14;
+            VerticalLayout {
+                alignment: center;
+                spacing: 8px;
+                Text { text: "Thả để nhập vào thư viện"; color: Theme.text; font-size: 18px; font-weight: 700; horizontal-alignment: center; }
+                Text { text: root.drop-target; color: Theme.muted; horizontal-alignment: center; }
+            }
+        }
+    }
+
+    if root.dialog != "": Rectangle {
+        background: #05060ab8;
+        TouchArea { } // chặn bấm xuyên xuống dưới
+        box := Rectangle {
+            width: 420px;
+            height: body.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-radius: 16px;
+            border-width: 1px;
+            border-color: #ffffff2e;
+            body := VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+                Text { text: root.dialog-title; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+                if root.dialog-message != "": Text { text: root.dialog-message; color: Theme.muted; wrap: word-wrap; }
+                if root.dialog == "text": LineEdit {
+                    input-type: root.dialog-secret ? InputType.password : InputType.text;
+                    text <=> root.dialog-value;
+                    accepted(t) => { root.dialog-done(true, t); }
+                    init => { self.focus(); }
+                }
+                if root.dialog == "pick": ListView {
+                    height: min(280px, root.folders.length * 32px);
+                    for f in root.folders: Rectangle {
+                        height: 32px;
+                        border-radius: 8px;
+                        background: ft.has-hover ? Theme.panel3 : transparent;
+                        ft := TouchArea { clicked => { root.dialog-done(true, f.rel); } }
+                        Icon { source: @image-url("icons/folder.svg"); tint: #f7b955; x: 8px + f.depth * 14px; y: 8px; }
+                        Text { text: f.name; color: Theme.text; x: 32px + f.depth * 14px; height: 100%; vertical-alignment: center; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: end;
+                    Pill { text: "Huỷ"; clicked => { root.dialog-done(false, ""); keys.focus(); } }
+                    if root.dialog != "pick": Pill { text: root.dialog-ok; primary: true; clicked => { root.dialog-done(true, root.dialog-value); keys.focus(); } }
+                }
+            }
+        }
+    }
+
+    if root.toast != "": Rectangle {
+        width: min(460px, note.preferred-width + 32px);
+        height: note.preferred-height + 20px;
+        x: parent.width - self.width - 18px;
+        y: parent.height - self.height - 18px;
+        background: Theme.panel3;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: root.toast-bad ? Theme.bad : Theme.ok;
+        note := Text { text: root.toast; color: Theme.text; wrap: word-wrap; x: 16px; width: parent.width - 32px; y: 10px; }
+    }
+}

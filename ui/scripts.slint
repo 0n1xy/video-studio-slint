@@ -1,0 +1,105 @@
+// Tab "Kịch bản" ở cột phải: kho kịch bản, tạo video mới từ kịch bản mẫu, dựng lại từ nội dung đã làm.
+import { ScrollView, LineEdit, TextEdit } from "std-widgets.slint";
+import { Theme, Pill } from "common.slint";
+
+export struct ScriptItem { name: string, title: string, sub: string, template: bool }
+export struct MdBlock { kind: string, text: string } // h1 | h2 | li | p
+
+export global Scripts {
+    in property <string> view; // "" = danh sách | template | single
+    in property <[ScriptItem]> items;
+    in property <[ScriptItem]> videos;
+    in property <[MdBlock]> blocks;
+    in property <string> back-label;
+    in-out property <string> topic;
+    in-out property <string> content;
+
+    callback load();
+    callback open(string);
+    callback back();
+    callback create();
+    callback redo();
+}
+
+component ScriptCard inherits Rectangle {
+    in property <ScriptItem> item;
+    callback clicked();
+    background: ta.has-hover ? Theme.panel3 : Theme.panel2;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: item.template ? #7c5cff66 : transparent;
+    accessible-role: button;
+    accessible-label: item.title;
+    ta := TouchArea { clicked => { root.clicked(); } }
+    VerticalLayout {
+        padding: 9px;
+        spacing: 3px;
+        Text { text: root.item.title; color: Theme.text; font-weight: 600; wrap: word-wrap; }
+        Text { text: root.item.sub; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+    }
+}
+
+component Markdown inherits VerticalLayout {
+    spacing: 5px;
+    for block in Scripts.blocks: Text {
+        text: block.kind == "li" ? "•  " + block.text : block.text;
+        color: block.kind == "h1" || block.kind == "h2" ? Theme.text : Theme.muted;
+        font-size: block.kind == "h1" ? 15px : block.kind == "h2" ? 13px : 12px;
+        font-weight: block.kind == "h1" || block.kind == "h2" ? 700 : 400;
+        wrap: word-wrap;
+    }
+}
+
+export component ScriptsPane inherits VerticalLayout {
+    callback done();
+    spacing: 8px;
+    vertical-stretch: 1;
+
+    if Scripts.view == "": ScrollView {
+        content-width: self.visible-width;
+        VerticalLayout {
+            spacing: 6px;
+            alignment: start;
+            padding-right: 6px;
+            if Scripts.items.length == 0: Text { text: "Chưa có kịch bản nào. Kịch bản Claude viết cho mỗi video được lưu ở đây để bạn xem lại và dựng lại."; color: Theme.faint; wrap: word-wrap; horizontal-alignment: center; }
+            for item in Scripts.items: ScriptCard { item: item; clicked => { Scripts.open(item.name); root.done(); } }
+        }
+    }
+
+    if Scripts.view != "": HorizontalLayout {
+        spacing: 6px;
+        Pill { text: Scripts.back-label; clicked => { Scripts.back(); root.done(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if Scripts.view == "single": Pill { text: "Dựng lại video này"; primary: true; clicked => { Scripts.redo(); root.done(); } }
+    }
+
+    if Scripts.view == "single": ScrollView {
+        content-width: self.visible-width;
+        VerticalLayout {
+            alignment: start;
+            padding-right: 8px;
+            Markdown { }
+        }
+    }
+
+    if Scripts.view == "template": ScrollView {
+        content-width: self.visible-width;
+        VerticalLayout {
+            spacing: 8px;
+            alignment: start;
+            padding-right: 8px;
+            Text { text: "Tạo video mới từ kịch bản này"; color: Theme.text; font-weight: 700; wrap: word-wrap; }
+            Text { text: "Có nội dung của bạn thì Claude chỉ sắp xếp vào khung, không tự thêm ý, và đưa kịch bản cho bạn duyệt trước. Để trống nội dung thì Claude tự viết rồi dựng."; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+            LineEdit { text <=> Scripts.topic; placeholder-text: "Chủ đề, ví dụ: nói “giận”…"; }
+            TextEdit { height: 92px; text <=> Scripts.content; placeholder-text: "Nội dung của bạn (không bắt buộc)…"; wrap: word-wrap; }
+            HorizontalLayout {
+                alignment: end;
+                Pill { text: "Tạo"; primary: true; clicked => { Scripts.create(); root.done(); } }
+            }
+            Text { text: "Nội dung đã làm (" + Scripts.videos.length + ")"; color: Theme.muted; font-size: 11px; font-weight: 700; }
+            for item in Scripts.videos: ScriptCard { item: item; clicked => { Scripts.open(item.name); root.done(); } }
+            Text { text: "Khung kịch bản mẫu"; color: Theme.muted; font-size: 11px; font-weight: 700; }
+            Markdown { }
+        }
+    }
+}

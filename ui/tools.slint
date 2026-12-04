@@ -1,0 +1,159 @@
+// Ba công cụ trên video: thanh Cắt dưới trình xem, bảng Phụ đề / Sửa chữ ở cột phải (video vẫn xem được).
+import { ScrollView, LineEdit, ComboBox, TextEdit } from "std-widgets.slint";
+import { Theme, Pill, Panel } from "common.slint";
+
+export struct CutBlock { label: string, from: float, len: float, selected: bool }
+export struct ToolRow { kind: string, label: string, value: string } // head | line | field | area | image
+
+export global Tools {
+    in property <string> job; // việc đang chạy nền, rỗng = rảnh
+
+    in property <bool> cut-open;
+    in property <[CutBlock]> cut-blocks;
+    in property <float> cut-head: -1;
+    in property <string> cut-info;
+    in property <bool> can-delete;
+    in property <bool> can-left;
+    in property <bool> can-right;
+    in property <bool> can-undo;
+    in property <bool> can-export;
+
+    in property <string> panel; // "" | subs | edit | learn
+    in property <string> title;
+    in property <string> note;
+    in property <string> extra-label;
+    in property <string> ok-label;
+    in property <[ToolRow]> rows;
+
+    callback toggle-cut();
+    callback open-subs();
+    callback open-edit();
+    callback open-learn();
+    callback export-file();
+    callback cut-click(float);
+    callback cut-split();
+    callback cut-delete();
+    callback cut-shift(int);
+    callback cut-undo();
+    callback cut-silence(int, int);
+    callback cut-play();
+    callback cut-export();
+    callback row-edit(int, string);
+    callback row-head(int);
+    callback row-pick(int);
+    callback panel-extra();
+    callback panel-vtt();
+    callback panel-close();
+    callback panel-ok();
+}
+
+export component CutBar inherits VerticalLayout {
+    callback done();
+    spacing: 6px;
+    alignment: start;
+    Rectangle {
+        height: 34px;
+        border-radius: 8px;
+        background: #05060a;
+        for block in Tools.cut-blocks: Rectangle {
+            x: parent.width * block.from;
+            width: max(3px, parent.width * block.len - 2px);
+            height: 100%;
+            border-radius: 6px;
+            clip: true;
+            background: block.selected ? Theme.accent : #2a2650;
+            border-width: 1px;
+            border-color: #ffffff30;
+            Text { text: block.label; x: 6px; width: parent.width - 8px; height: 100%; color: #eeeeff; font-size: 11px; vertical-alignment: center; overflow: elide; }
+        }
+        if Tools.cut-head >= 0: Rectangle {
+            x: min(parent.width - 2px, parent.width * Tools.cut-head);
+            width: 2px;
+            height: 100%;
+            background: white;
+        }
+        strip := TouchArea {
+            clicked => { Tools.cut-click(self.mouse-x / self.width); root.done(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Pill { text: "Tách (S)"; clicked => { Tools.cut-split(); root.done(); } }
+        Pill { text: "Xoá đoạn"; enabled: Tools.can-delete; clicked => { Tools.cut-delete(); root.done(); } }
+        Pill { text: "◄"; enabled: Tools.can-left; clicked => { Tools.cut-shift(-1); root.done(); } }
+        Pill { text: "►"; enabled: Tools.can-right; clicked => { Tools.cut-shift(1); root.done(); } }
+        Pill { text: "Hoàn tác"; enabled: Tools.can-undo; clicked => { Tools.cut-undo(); root.done(); } }
+        Pill { text: "Xem từ đầu"; clicked => { Tools.cut-play(); root.done(); } }
+    }
+    HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        VerticalLayout {
+            alignment: center;
+            Pill { text: "Cắt khoảng lặng"; enabled: Tools.job == ""; clicked => { Tools.cut-silence(duration.current-index, noise.current-index); root.done(); } }
+        }
+        duration := ComboBox { width: 118px; model: ["từ 0,4 giây", "từ 0,6 giây", "từ 1 giây"]; current-index: 1; }
+        noise := ComboBox { width: 130px; model: ["rất yên tĩnh", "mức vừa", "hơi ồn"]; current-index: 1; }
+    }
+    HorizontalLayout {
+        spacing: 10px;
+        Text { text: Tools.cut-info; color: Theme.muted; font-size: 12px; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+        Pill { text: "Xuất bản cắt"; primary: true; enabled: Tools.can-export && Tools.job == ""; clicked => { Tools.cut-export(); root.done(); } }
+    }
+}
+
+export component ToolPanel inherits Panel {
+    callback done();
+    VerticalLayout {
+        padding: 10px;
+        spacing: 8px;
+        Text { text: Tools.title; color: Theme.text; font-size: 15px; font-weight: 700; wrap: word-wrap; }
+        Text { text: Tools.note; color: Theme.muted; font-size: 12px; wrap: word-wrap; }
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.visible-width;
+            VerticalLayout {
+                spacing: 6px;
+                alignment: start;
+                padding-right: 8px;
+                for row[i] in Tools.rows: VerticalLayout {
+                    spacing: 3px;
+                    if row.kind == "head": HorizontalLayout {
+                        alignment: start;
+                        padding-top: 6px;
+                        Pill { text: row.label; on: true; clicked => { Tools.row-head(i); root.done(); } }
+                    }
+                    if row.kind == "line": HorizontalLayout {
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Pill { text: row.label; width: 62px; clicked => { Tools.row-head(i); root.done(); } }
+                        }
+                        LineEdit { text: row.value; edited(t) => { Tools.row-edit(i, t); } accepted => { root.done(); } }
+                    }
+                    if row.kind == "field" || row.kind == "area" || row.kind == "image": Text { text: row.label; color: Theme.faint; font-size: 11px; wrap: word-wrap; }
+                    if row.kind == "field": LineEdit { text: row.value; edited(t) => { Tools.row-edit(i, t); } accepted => { root.done(); } }
+                    if row.kind == "area": TextEdit { height: 180px; text: row.value; wrap: word-wrap; edited(t) => { Tools.row-edit(i, t); } }
+                    if row.kind == "image": HorizontalLayout {
+                        spacing: 6px;
+                        Text { text: row.value; color: Theme.text; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                        Pill { text: "Đổi hình…"; clicked => { Tools.row-pick(i); root.done(); } }
+                    }
+                }
+            }
+        }
+        if Tools.job != "": Text { text: Tools.job; color: Theme.accent; font-size: 12px; wrap: word-wrap; }
+        if Tools.panel == "subs": HorizontalLayout {
+            alignment: start;
+            Pill { text: "Xuất VTT (Việt + Anh)"; enabled: Tools.job == ""; clicked => { Tools.panel-vtt(); root.done(); } }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            if Tools.extra-label != "": Pill { text: Tools.extra-label; enabled: Tools.job == ""; clicked => { Tools.panel-extra(); root.done(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Pill { text: "Đóng"; clicked => { Tools.panel-close(); root.done(); } }
+            Pill { text: Tools.ok-label; primary: true; enabled: Tools.job == ""; clicked => { Tools.panel-ok(); root.done(); } }
+        }
+    }
+}

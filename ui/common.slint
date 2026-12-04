@@ -1,0 +1,86 @@
+// Màu và thành phần dùng chung giữa app.slint và side.slint.
+export global Theme {
+    out property <color> panel: #11141b;
+    out property <color> panel2: #171b24;
+    out property <color> panel3: #1e2330;
+    out property <color> line: #ffffff17;
+    out property <color> text: #e9ecf4;
+    out property <color> muted: #8b94a9;
+    out property <color> faint: #5d667a;
+    out property <color> accent: #7c5cff;
+    out property <color> bad: #f87171;
+    out property <color> ok: #34d399;
+}
+
+export component Icon inherits Image {
+    in property <color> tint: Theme.muted;
+    width: 16px;
+    height: 16px;
+    colorize: tint;
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> tip;
+    in property <bool> enabled: true;
+    callback clicked();
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    background: ta.has-hover && enabled ? Theme.panel3 : transparent;
+    opacity: enabled ? 1 : 0.35;
+    accessible-role: button;
+    accessible-label: tip;
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Icon {
+        source: root.icon;
+        tint: ta.has-hover ? Theme.text : Theme.muted;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
+export component Pill inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    in property <bool> primary;
+    in property <bool> danger;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 28px;
+    min-width: label.preferred-width + 22px;
+    horizontal-stretch: 0;
+    border-radius: 9px;
+    border-width: 1px;
+    border-color: primary ? transparent : on ? Theme.accent : Theme.line;
+    background: danger ? #f8717140 : primary ? (ta.has-hover ? #8f73ff : Theme.accent) : on ? #7c5cff47 : ta.has-hover ? Theme.panel3 : Theme.panel2;
+    opacity: enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: text;
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    label := Text {
+        text: root.text;
+        color: root.primary || root.on || ta.has-hover ? #ffffff : Theme.muted;
+        font-size: 12px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+}
+
+export component Panel inherits Rectangle {
+    background: Theme.panel;
+    border-radius: 14px;
+    border-width: 1px;
+    border-color: Theme.line;
+}
+
+export component Heading inherits Text {
+    color: Theme.muted;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 1px;
+    vertical-alignment: center;
+}

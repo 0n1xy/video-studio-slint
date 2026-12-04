@@ -1,0 +1,8 @@
+target/
+ban-cai-dat/
+di-kem/
+di-kem.dang-tao/
+ban-cap-nhat/
+__pycache__/
+# khoá ký bản cập nhật không bao giờ được đưa lên git
+*khoa-ky*
