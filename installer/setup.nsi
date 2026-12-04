@@ -60,6 +60,9 @@ SectionEnd
 ; Gỡ đúng những file đã cài. Không xoá đệ quy: dữ liệu dự án và cấu hình của người dùng không bị đụng.
 Section "Uninstall"
   Delete "$INSTDIR\video-studio-slint.exe"
+  ; do tính năng cập nhật để lại
+  Delete "$INSTDIR\video-studio-slint.old"
+  Delete "$INSTDIR\video-studio-slint.new"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\cai-dat-may-moi.ps1"
   Delete "$INSTDIR\go-cai-dat.exe"
